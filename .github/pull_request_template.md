@@ -50,7 +50,7 @@ cargo test --release -p olaya --features cuda --test dtype_parity -- --ignored
 
 ## Compatibility and risk
 
-<!-- Public API, TypeSafe wire format, manifest schema, MSRV 1.92, or behavior changes. -->
+<!-- Public API, TypeSafe wire format, manifest schema, MSRV 1.95, or behavior changes. -->
 
 - Breaking changes / migration:
 - Semver impact:

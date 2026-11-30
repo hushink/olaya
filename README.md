@@ -29,7 +29,7 @@ TypeSafe-compatible HTTP server, a command-line tool, and an independent client 
 
 ## Requirements
 
-- Rust 1.92 or newer when building from source.
+- Rust 1.95 or newer when building from source.
 - A GPU is optional. CPU inference uses F32; CUDA and Metal can use F16/BF16.
 
 ## Quick start
