@@ -860,11 +860,10 @@ impl Hub {
 
         let engine = shaul::default_blocking_engine(config).map_err(registry)?;
         let link = shaul::Link::new(source).map_err(registry)?;
-        // shaul treats a Hub non-LFS file's git blob id as a plain SHA-1, so
-        // its provider verification rejects valid files. Disable it here and
-        // re-verify every authoritative sha256 (LFS blobs) after the download
-        // instead; manifests that declare all sha256 values are verified by
-        // Store::import.
+        // olaya verifies manifest-declared sha256 digests itself after the
+        // download (or in Store::import when the manifest pins every file),
+        // so the provider-level check is disabled here to keep a single
+        // authoritative verification policy.
         let verify_after_download = verify_provider;
         if verify_after_download {
             tracing::debug!(
