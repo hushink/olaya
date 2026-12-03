@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "olaya"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "olaya-candle"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "olaya-cli"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "olaya-conformance"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "indexmap",
  "olaya",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "olaya-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "indexmap",
  "serde",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "olaya-sdk"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3864,7 +3864,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "olaya-core",
