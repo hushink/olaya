@@ -846,17 +846,19 @@ impl Hub {
         revision: Option<&str>,
         verify_provider: bool,
     ) -> Result<(), RuntimeError> {
+        // shaul 4.x stores engine-wide settings under `Config::core`; the
+        // Hub-provider settings stay in `Config::hub`.
         let mut config = shaul::Config::default();
-        config.state_dir = Some(self.config.cache_dir.join("state"));
+        config.core.state_dir = Some(self.config.cache_dir.join("state"));
         config.hub.hf_endpoint = self.config.hf_endpoint.clone();
         config.hub.modelscope_endpoint = self.config.modelscope_endpoint.clone();
-        config.network.proxy = self.config.proxy.clone();
-        config.network.no_proxy = self.config.no_proxy.clone();
-        config.network.timeout_secs = self.config.download_timeout_secs;
-        config.network.connect_timeout_secs = self.config.connect_timeout_secs;
-        config.network.retries = self.config.download_retries;
-        config.download.content_cache = false;
-        config.download.resume = true;
+        config.core.network.proxy = self.config.proxy.clone();
+        config.core.network.no_proxy = self.config.no_proxy.clone();
+        config.core.network.timeout_secs = self.config.download_timeout_secs;
+        config.core.network.connect_timeout_secs = self.config.connect_timeout_secs;
+        config.core.network.retries = self.config.download_retries;
+        config.core.download.content_cache = false;
+        config.core.download.resume = true;
 
         let engine = shaul::default_blocking_engine(config).map_err(registry)?;
         let link = shaul::Link::new(source).map_err(registry)?;

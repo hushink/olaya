@@ -20,7 +20,7 @@ doc = false
 # The CLI always needs the hosted-catalog client; model families, the Hub, and
 # the HTTP server remain selectable features.
 olaya = { version = "0.2.3", path = "../olaya", default-features = false, features = ["remote"] }
-clap.workspace = true
+zora.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

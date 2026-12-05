@@ -1,131 +1,82 @@
 mod config;
 mod registry_seed;
 
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
 use config::LoadedConfig;
 #[cfg(feature = "serve")]
 use olaya::DecisionRuntime;
 use olaya::{BuiltinFamilies, Engine, HubConfig, Question, Questions, RepoManifest, State};
 use serde_json::json;
+use zora::Command as ZoraCommand;
+use zora::{Flag, Matches, Parsed, Positional, ValueParser};
 
-#[derive(Debug, Parser)]
-#[command(name = "olaya", version, about = "System One decision-model runtime")]
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 struct Cli {
-    #[command(flatten)]
     global: GlobalArgs,
-    #[command(subcommand)]
     command: Command,
 }
 
 /// Settings shared by every subcommand. Values here follow
 /// CLI > environment > file > built-in default.
-#[derive(Debug, Args)]
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 struct GlobalArgs {
     /// Configuration file (default: ./olaya.toml, ./sys1.toml, or ~/.olaya/config.toml).
-    #[arg(long, env = "OLAYA_CONFIG", global = true)]
     config: Option<PathBuf>,
     /// Directory containing `olaya.manifest.json` files.
-    #[arg(long, env = "OLAYA_REGISTRY_DIR", global = true)]
     registry_dir: Option<PathBuf>,
     /// Use the content store as the manifest registry (no registry directory).
-    #[arg(
-        long,
-        env = "OLAYA_REGISTRY_STORE",
-        global = true,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        require_equals = true
-    )]
     registry_store: Option<bool>,
     /// Hosted catalog bundle URL.
-    #[arg(long, env = "OLAYA_REGISTRY_URL", global = true)]
     registry_url: Option<String>,
     /// HTTP timeout for the hosted catalog bundle, in seconds.
-    #[arg(long, env = "OLAYA_REGISTRY_TIMEOUT_SECS", global = true)]
     registry_timeout_secs: Option<u64>,
     /// Materialized model directories.
-    #[arg(long, env = "OLAYA_MODELS_DIR", global = true)]
     models_dir: Option<PathBuf>,
     /// Downloads, staging, and catalog cache.
-    #[arg(long, env = "OLAYA_CACHE_DIR", global = true)]
     cache_dir: Option<PathBuf>,
     /// Per-task download staging.
-    #[arg(long, env = "OLAYA_TMP_DIR", global = true)]
     tmp_dir: Option<PathBuf>,
     /// Content-addressed OCI store root.
-    #[arg(long, env = "OLAYA_STORE_DIR", global = true)]
     store_dir: Option<PathBuf>,
     /// Hugging Face endpoint.
-    #[arg(long, env = "HF_ENDPOINT", global = true)]
     hf_endpoint: Option<String>,
     /// ModelScope endpoint.
-    #[arg(long, env = "MODELSCOPE_ENDPOINT", global = true)]
     modelscope_endpoint: Option<String>,
     /// HTTP/SOCKS proxy for model downloads.
-    #[arg(long, env = "OLAYA_PROXY", global = true)]
     proxy: Option<String>,
     /// Comma-separated hosts that bypass the proxy.
-    #[arg(long, env = "OLAYA_NO_PROXY", global = true)]
     no_proxy: Option<String>,
     /// Allow manifests to reference loopback/private network endpoints.
-    #[arg(
-        long,
-        env = "OLAYA_ALLOW_PRIVATE_NETWORK",
-        global = true,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        require_equals = true
-    )]
     allow_private_network: Option<bool>,
     /// Download idle/read timeout in seconds.
-    #[arg(long, env = "OLAYA_DOWNLOAD_TIMEOUT_SECS", global = true)]
     download_timeout_secs: Option<u64>,
     /// Download TCP connect timeout in seconds.
-    #[arg(long, env = "OLAYA_CONNECT_TIMEOUT_SECS", global = true)]
     connect_timeout_secs: Option<u64>,
     /// Retry attempts for failed HTTP downloads.
-    #[arg(long, env = "OLAYA_DOWNLOAD_RETRIES", global = true)]
     download_retries: Option<u32>,
     /// Refuse every network access.
-    #[arg(
-        long,
-        env = "OLAYA_OFFLINE",
-        global = true,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        require_equals = true
-    )]
     offline: Option<bool>,
     /// Device preference: auto, cpu, cuda, cuda:<index>, or metal.
-    #[arg(long, env = "OLAYA_DEVICE", global = true)]
     device: Option<String>,
     /// Weight dtype on CUDA/Metal: f32, f16, or bf16.
-    #[arg(long, env = "OLAYA_DTYPE", global = true)]
     dtype: Option<String>,
     /// Allow TF32 tensor-core GEMMs on CUDA.
-    #[arg(
-        long,
-        env = "OLAYA_TF32",
-        global = true,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        require_equals = true
-    )]
     tf32: Option<bool>,
     /// Model used when a request leaves the model name empty.
-    #[arg(long, env = "OLAYA_DEFAULT_MODEL", global = true)]
     default_model: Option<String>,
     /// Maximum number of models kept loaded at once.
-    #[arg(long, env = "OLAYA_MAX_LOADED", global = true)]
     max_loaded: Option<usize>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 enum Command {
     /// Serve the TypeSafe-compatible HTTP API and the model management API.
     #[cfg(feature = "serve")]
@@ -139,85 +90,54 @@ enum Command {
 }
 
 #[cfg(feature = "serve")]
-#[derive(Debug, Args, Default)]
+#[derive(Debug, Default)]
 struct ServeArgs {
     /// Bind address.
-    #[arg(long, env = "OLAYA_HOST")]
     host: Option<String>,
     /// HTTP port.
-    #[arg(long, env = "OLAYA_PORT")]
     port: Option<u16>,
     /// Bearer token for every route except /health.
-    #[arg(long, env = "OLAYA_API_KEY")]
     api_key: Option<String>,
     /// Allow binding a non-loopback address without an API key.
-    #[arg(
-        long,
-        env = "OLAYA_ALLOW_UNAUTHENTICATED",
-        num_args = 0..=1,
-        default_missing_value = "true",
-        require_equals = true
-    )]
     allow_unauthenticated: Option<bool>,
     /// Requests collected into one batched forward pass (1 disables batching).
-    #[arg(long, env = "OLAYA_MAX_BATCH")]
     max_batch: Option<usize>,
     /// Collection window for the first request of a batch.
-    #[arg(long, env = "OLAYA_BATCH_WAIT_MS")]
     batch_wait_ms: Option<u64>,
     /// Maximum accepted HTTP request body size.
-    #[arg(long, env = "OLAYA_MAX_BODY_BYTES")]
     max_body_bytes: Option<usize>,
     /// Maximum queued requests before backpressure.
-    #[arg(long, env = "OLAYA_MAX_QUEUE")]
     max_queue: Option<usize>,
     /// Cancel one HTTP request (including body reads) after this many seconds.
-    #[arg(long, env = "OLAYA_REQUEST_TIMEOUT_SECS")]
     request_timeout_secs: Option<u64>,
     /// Maximum concurrent /api/pull and /api/load operations.
-    #[arg(long, env = "OLAYA_MAX_OPERATIONS")]
     max_operations: Option<usize>,
     /// Browser origin allowed to call the API (repeatable or comma-separated).
-    #[arg(
-        long = "cors-origin",
-        env = "OLAYA_CORS_ORIGINS",
-        value_delimiter = ','
-    )]
     cors_origins: Vec<String>,
     /// Additional Host header names accepted by the server.
-    #[arg(
-        long = "allowed-host",
-        env = "OLAYA_ALLOWED_HOSTS",
-        value_delimiter = ','
-    )]
     allowed_hosts: Vec<String>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug)]
 struct AskArgs {
     /// Model to call; falls back to --default-model / [engine].default_model.
-    #[arg(long, env = "OLAYA_MODEL")]
     model: Option<String>,
     /// A JSON string, object or array; `-` reads stdin.
-    #[arg(long)]
     state: String,
     /// A JSON file containing the `questions` object.
-    #[arg(long)]
     questions: PathBuf,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug)]
 struct ModelsArgs {
-    #[command(subcommand)]
     command: ModelsCommand,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 enum ModelsCommand {
     /// List manifests in the catalog.
     List {
         /// Include every alias as a separate entry.
-        #[arg(long)]
         all: bool,
     },
     /// Show one catalog manifest.
@@ -228,7 +148,6 @@ enum ModelsCommand {
     Add {
         manifest: PathBuf,
         /// Overwrite an existing manifest with different contents.
-        #[arg(long)]
         force: bool,
     },
     /// Remove a model's registry manifest, or purge all of its local files.
@@ -236,16 +155,13 @@ enum ModelsCommand {
         model: String,
         /// Also delete materialized weights, store manifests, and the blobs
         /// that no remaining model references.
-        #[arg(long)]
         purge: bool,
     },
     /// Export the catalog (remote bundle or store) into a registry directory.
     Export {
         /// Target directory (defaults to the resolved registry directory).
-        #[arg(long)]
         dir: Option<PathBuf>,
         /// Overwrite manifests that exist with different contents.
-        #[arg(long)]
         force: bool,
     },
     /// List stored model names in the content store.
@@ -256,7 +172,7 @@ enum ModelsCommand {
     Verify { model: String },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug)]
 struct DoctorArgs {}
 
 #[derive(Debug)]
@@ -531,7 +447,561 @@ fn comparable_path(path: &Path) -> String {
     }
 }
 
-fn main() -> Result<()> {
+/// Build the zora command tree. Flags shared by every subcommand are
+/// persistent so they can appear before or after the subcommand.
+fn zora_cli() -> ZoraCommand {
+    let root = global_flags(
+        ZoraCommand::new("olaya")
+            .version(env!("CARGO_PKG_VERSION"))
+            .about("System One decision-model runtime"),
+    );
+    #[cfg(feature = "serve")]
+    let root = root.subcommand(serve_command());
+    root.subcommand(ask_command())
+        .subcommand(models_command())
+        .subcommand(doctor_command())
+}
+
+fn global_flags(command: ZoraCommand) -> ZoraCommand {
+    command
+        .persistent_flag(path_flag(
+            "config",
+            "OLAYA_CONFIG",
+            "Configuration file (default: ./olaya.toml, ./sys1.toml, or ~/.olaya/config.toml).",
+        ))
+        .persistent_flag(path_flag(
+            "registry-dir",
+            "OLAYA_REGISTRY_DIR",
+            "Directory containing `olaya.manifest.json` files.",
+        ))
+        .persistent_flag(tri_state_flag(
+            "registry-store",
+            "OLAYA_REGISTRY_STORE",
+            "Use the content store as the manifest registry (no registry directory).",
+        ))
+        .persistent_flag(string_flag(
+            "registry-url",
+            "OLAYA_REGISTRY_URL",
+            "Hosted catalog bundle URL.",
+        ))
+        .persistent_flag(number_flag::<u64>(
+            "registry-timeout-secs",
+            "OLAYA_REGISTRY_TIMEOUT_SECS",
+            "HTTP timeout for the hosted catalog bundle, in seconds.",
+        ))
+        .persistent_flag(path_flag(
+            "models-dir",
+            "OLAYA_MODELS_DIR",
+            "Materialized model directories.",
+        ))
+        .persistent_flag(path_flag(
+            "cache-dir",
+            "OLAYA_CACHE_DIR",
+            "Downloads, staging, and catalog cache.",
+        ))
+        .persistent_flag(path_flag(
+            "tmp-dir",
+            "OLAYA_TMP_DIR",
+            "Per-task download staging.",
+        ))
+        .persistent_flag(path_flag(
+            "store-dir",
+            "OLAYA_STORE_DIR",
+            "Content-addressed OCI store root.",
+        ))
+        .persistent_flag(string_flag(
+            "hf-endpoint",
+            "HF_ENDPOINT",
+            "Hugging Face endpoint.",
+        ))
+        .persistent_flag(string_flag(
+            "modelscope-endpoint",
+            "MODELSCOPE_ENDPOINT",
+            "ModelScope endpoint.",
+        ))
+        .persistent_flag(string_flag(
+            "proxy",
+            "OLAYA_PROXY",
+            "HTTP/SOCKS proxy for model downloads.",
+        ))
+        .persistent_flag(string_flag(
+            "no-proxy",
+            "OLAYA_NO_PROXY",
+            "Comma-separated hosts that bypass the proxy.",
+        ))
+        .persistent_flag(tri_state_flag(
+            "allow-private-network",
+            "OLAYA_ALLOW_PRIVATE_NETWORK",
+            "Allow manifests to reference loopback/private network endpoints.",
+        ))
+        .persistent_flag(number_flag::<u64>(
+            "download-timeout-secs",
+            "OLAYA_DOWNLOAD_TIMEOUT_SECS",
+            "Download idle/read timeout in seconds.",
+        ))
+        .persistent_flag(number_flag::<u64>(
+            "connect-timeout-secs",
+            "OLAYA_CONNECT_TIMEOUT_SECS",
+            "Download TCP connect timeout in seconds.",
+        ))
+        .persistent_flag(number_flag::<u32>(
+            "download-retries",
+            "OLAYA_DOWNLOAD_RETRIES",
+            "Retry attempts for failed HTTP downloads.",
+        ))
+        .persistent_flag(tri_state_flag(
+            "offline",
+            "OLAYA_OFFLINE",
+            "Refuse every network access.",
+        ))
+        .persistent_flag(string_flag(
+            "device",
+            "OLAYA_DEVICE",
+            "Device preference: auto, cpu, cuda, cuda:<index>, or metal.",
+        ))
+        .persistent_flag(string_flag(
+            "dtype",
+            "OLAYA_DTYPE",
+            "Weight dtype on CUDA/Metal: f32, f16, or bf16.",
+        ))
+        .persistent_flag(tri_state_flag(
+            "tf32",
+            "OLAYA_TF32",
+            "Allow TF32 tensor-core GEMMs on CUDA.",
+        ))
+        .persistent_flag(string_flag(
+            "default-model",
+            "OLAYA_DEFAULT_MODEL",
+            "Model used when a request leaves the model name empty.",
+        ))
+        .persistent_flag(number_flag::<usize>(
+            "max-loaded",
+            "OLAYA_MAX_LOADED",
+            "Maximum number of models kept loaded at once.",
+        ))
+}
+
+fn path_flag(name: &str, env: &str, help: &str) -> Flag {
+    Flag::new(name, ValueParser::path()).env(env).help(help)
+}
+
+fn string_flag(name: &str, env: &str, help: &str) -> Flag {
+    Flag::new(name, ValueParser::string()).env(env).help(help)
+}
+
+fn number_flag<T>(name: &str, env: &str, help: &str) -> Flag
+where
+    T: std::str::FromStr + Send + Sync + 'static,
+    <T as std::str::FromStr>::Err: std::fmt::Display,
+{
+    Flag::new(name, ValueParser::from_str::<T>())
+        .env(env)
+        .help(help)
+}
+
+/// A boolean flag that is tri-state: absent means "not set", a bare flag
+/// means `true`, and `--flag=false` (or an environment value) overrides it.
+fn tri_state_flag(name: &str, env: &str, help: &str) -> Flag {
+    Flag::new(name, ValueParser::string())
+        .env(env)
+        .help(help)
+        .value_name("true|false")
+        .require_equals()
+        .default_missing_value("true")
+}
+
+#[cfg(feature = "serve")]
+fn serve_command() -> ZoraCommand {
+    ZoraCommand::new("serve")
+        .about("Serve the TypeSafe-compatible HTTP API and the model management API.")
+        .flag(string_flag("host", "OLAYA_HOST", "Bind address."))
+        .flag(
+            Flag::new("port", ValueParser::from_str::<u16>())
+                .env("OLAYA_PORT")
+                .help("HTTP port."),
+        )
+        .flag(string_flag(
+            "api-key",
+            "OLAYA_API_KEY",
+            "Bearer token for every route except /health.",
+        ))
+        .flag(tri_state_flag(
+            "allow-unauthenticated",
+            "OLAYA_ALLOW_UNAUTHENTICATED",
+            "Allow binding a non-loopback address without an API key.",
+        ))
+        .flag(number_flag::<usize>(
+            "max-batch",
+            "OLAYA_MAX_BATCH",
+            "Requests collected into one batched forward pass (1 disables batching).",
+        ))
+        .flag(number_flag::<u64>(
+            "batch-wait-ms",
+            "OLAYA_BATCH_WAIT_MS",
+            "Collection window for the first request of a batch.",
+        ))
+        .flag(number_flag::<usize>(
+            "max-body-bytes",
+            "OLAYA_MAX_BODY_BYTES",
+            "Maximum accepted HTTP request body size.",
+        ))
+        .flag(number_flag::<usize>(
+            "max-queue",
+            "OLAYA_MAX_QUEUE",
+            "Maximum queued requests before backpressure.",
+        ))
+        .flag(number_flag::<u64>(
+            "request-timeout-secs",
+            "OLAYA_REQUEST_TIMEOUT_SECS",
+            "Cancel one HTTP request (including body reads) after this many seconds.",
+        ))
+        .flag(number_flag::<usize>(
+            "max-operations",
+            "OLAYA_MAX_OPERATIONS",
+            "Maximum concurrent /api/pull and /api/load operations.",
+        ))
+        .flag(
+            Flag::new("cors-origin", ValueParser::string())
+                .env("OLAYA_CORS_ORIGINS")
+                .multiple()
+                .value_delimiter(',')
+                .help("Browser origin allowed to call the API (repeatable or comma-separated)."),
+        )
+        .flag(
+            Flag::new("allowed-host", ValueParser::string())
+                .env("OLAYA_ALLOWED_HOSTS")
+                .multiple()
+                .value_delimiter(',')
+                .help("Additional Host header names accepted by the server."),
+        )
+        .action(|ctx| run_serve(ctx.matches).map_err(into_zora_error))
+}
+
+fn ask_command() -> ZoraCommand {
+    ZoraCommand::new("ask")
+        .about("Run one decision request.")
+        .flag(string_flag(
+            "model",
+            "OLAYA_MODEL",
+            "Model to call; falls back to --default-model / [engine].default_model.",
+        ))
+        .flag(
+            Flag::new("state", ValueParser::string())
+                .required()
+                .help("A JSON string, object or array; `-` reads stdin."),
+        )
+        .flag(
+            Flag::new("questions", ValueParser::path())
+                .required()
+                .help("A JSON file containing the `questions` object."),
+        )
+        .action(|ctx| run_ask(ctx.matches).map_err(into_zora_error))
+}
+
+fn models_command() -> ZoraCommand {
+    // zora only resolves the synthesized `completion` command at the root, so
+    // do not advertise it under `models` where it would be unusable.
+    ZoraCommand::new("models")
+        .about("Inspect and manage the local model catalog.")
+        .disable_completion_command()
+        .subcommand(
+            ZoraCommand::new("list")
+                .about("List manifests in the catalog.")
+                .flag(
+                    Flag::new("all", ValueParser::bool())
+                        .help("Include every alias as a separate entry."),
+                )
+                .action(|ctx| run_models("list", ctx.matches).map_err(into_zora_error)),
+        )
+        .subcommand(model_positional_command(
+            "show",
+            "Show one catalog manifest.",
+            "show",
+        ))
+        .subcommand(model_positional_command(
+            "pull",
+            "Pull a model into the model directory and the content store.",
+            "pull",
+        ))
+        .subcommand(
+            ZoraCommand::new("add")
+                .about("Add a manifest to the filesystem registry.")
+                .positional(Positional::new("manifest").help("Path to a manifest JSON file."))
+                .flag(
+                    Flag::new("force", ValueParser::bool())
+                        .help("Overwrite an existing manifest with different contents."),
+                )
+                .action(|ctx| run_models("add", ctx.matches).map_err(into_zora_error)),
+        )
+        .subcommand(
+            ZoraCommand::new("remove")
+                .about("Remove a model's registry manifest, or purge all of its local files.")
+                .positional(Positional::new("model").help("Model name or alias."))
+                .flag(Flag::new("purge", ValueParser::bool()).help(
+                    "Also delete materialized weights, store manifests, and the blobs that no \
+                     remaining model references.",
+                ))
+                .action(|ctx| run_models("remove", ctx.matches).map_err(into_zora_error)),
+        )
+        .subcommand(
+            ZoraCommand::new("export")
+                .about("Export the catalog (remote bundle or store) into a registry directory.")
+                .flag(
+                    Flag::new("dir", ValueParser::path())
+                        .help("Target directory (defaults to the resolved registry directory)."),
+                )
+                .flag(
+                    Flag::new("force", ValueParser::bool())
+                        .help("Overwrite manifests that exist with different contents."),
+                )
+                .action(|ctx| run_models("export", ctx.matches).map_err(into_zora_error)),
+        )
+        .subcommand(
+            ZoraCommand::new("stored")
+                .about("List stored model names in the content store.")
+                .action(|ctx| run_models("stored", ctx.matches).map_err(into_zora_error)),
+        )
+        .subcommand(model_positional_command(
+            "manifest",
+            "Print the stored OCI manifest, config, and digest.",
+            "manifest",
+        ))
+        .subcommand(model_positional_command(
+            "verify",
+            "Re-hash every stored blob for `model`.",
+            "verify",
+        ))
+}
+
+fn model_positional_command(
+    name: &'static str,
+    about: &'static str,
+    leaf: &'static str,
+) -> ZoraCommand {
+    ZoraCommand::new(name)
+        .about(about)
+        .positional(Positional::new("model").help("Model name or alias."))
+        .action(move |ctx| run_models(leaf, ctx.matches).map_err(into_zora_error))
+}
+
+fn doctor_command() -> ZoraCommand {
+    ZoraCommand::new("doctor")
+        .about("Print storage paths and environment diagnostics.")
+        .action(|ctx| run_doctor(ctx.matches).map_err(into_zora_error))
+}
+
+fn into_zora_error(error: anyhow::Error) -> zora::Error {
+    zora::RuntimeError::from(format!("{error:#}")).into()
+}
+
+fn loaded_config(matches: &Matches) -> Result<LoadedConfig> {
+    let config = matches.get_one::<PathBuf>("config").map(PathBuf::as_path);
+    LoadedConfig::load(config)
+}
+
+fn load_settings(matches: &Matches) -> Result<(LoadedConfig, Settings)> {
+    let loaded = loaded_config(matches)?;
+    let global = global_from_matches(matches)?;
+    let settings = Settings::load(&loaded, &global)?;
+    Ok((loaded, settings))
+}
+
+#[cfg(feature = "serve")]
+fn run_serve(matches: &Matches) -> Result<()> {
+    let (loaded, settings) = load_settings(matches)?;
+    let args = serve_from_matches(matches)?;
+    // The registry/catalog and model store use blocking clients; build the
+    // engine before entering the Tokio runtime.
+    let engine = engine_from(&settings)?;
+    let runtime = tokio::runtime::Runtime::new().context("creating the Tokio runtime")?;
+    runtime.block_on(serve(args, &loaded, engine))
+}
+
+fn run_ask(matches: &Matches) -> Result<()> {
+    let (_, settings) = load_settings(matches)?;
+    let args = ask_from_matches(matches)?;
+    ask(args, &settings)
+}
+
+fn run_models(leaf: &str, matches: &Matches) -> Result<()> {
+    let (_, settings) = load_settings(matches)?;
+    let command = models_command_from(leaf, matches)?;
+    models(ModelsArgs { command }, &settings)
+}
+
+fn run_doctor(matches: &Matches) -> Result<()> {
+    let (loaded, settings) = load_settings(matches)?;
+    doctor(DoctorArgs {}, &loaded, &settings)
+}
+
+/// Parse a boolean the way the previous CLI value parser did: `1/0`,
+/// `true/false`, `yes/no`, and `on/off`, case-insensitively.
+fn parse_boolish(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn tri_state(matches: &Matches, name: &str) -> Result<Option<bool>> {
+    match matches.get_one::<String>(name) {
+        Some(value) => parse_boolish(value).map(Some).ok_or_else(|| {
+            anyhow::anyhow!("invalid value {value:?} for '--{name}'; expected true or false")
+        }),
+        None => Ok(None),
+    }
+}
+
+fn global_from_matches(matches: &Matches) -> Result<GlobalArgs> {
+    Ok(GlobalArgs {
+        config: matches.get_one::<PathBuf>("config").cloned(),
+        registry_dir: matches.get_one::<PathBuf>("registry-dir").cloned(),
+        registry_store: tri_state(matches, "registry-store")?,
+        registry_url: matches.get_one::<String>("registry-url").cloned(),
+        registry_timeout_secs: matches.get_one::<u64>("registry-timeout-secs").copied(),
+        models_dir: matches.get_one::<PathBuf>("models-dir").cloned(),
+        cache_dir: matches.get_one::<PathBuf>("cache-dir").cloned(),
+        tmp_dir: matches.get_one::<PathBuf>("tmp-dir").cloned(),
+        store_dir: matches.get_one::<PathBuf>("store-dir").cloned(),
+        hf_endpoint: matches.get_one::<String>("hf-endpoint").cloned(),
+        modelscope_endpoint: matches.get_one::<String>("modelscope-endpoint").cloned(),
+        proxy: matches.get_one::<String>("proxy").cloned(),
+        no_proxy: matches.get_one::<String>("no-proxy").cloned(),
+        allow_private_network: tri_state(matches, "allow-private-network")?,
+        download_timeout_secs: matches.get_one::<u64>("download-timeout-secs").copied(),
+        connect_timeout_secs: matches.get_one::<u64>("connect-timeout-secs").copied(),
+        download_retries: matches.get_one::<u32>("download-retries").copied(),
+        offline: tri_state(matches, "offline")?,
+        device: matches.get_one::<String>("device").cloned(),
+        dtype: matches.get_one::<String>("dtype").cloned(),
+        tf32: tri_state(matches, "tf32")?,
+        default_model: matches.get_one::<String>("default-model").cloned(),
+        max_loaded: matches.get_one::<usize>("max-loaded").copied(),
+    })
+}
+
+#[cfg(feature = "serve")]
+fn serve_from_matches(matches: &Matches) -> Result<ServeArgs> {
+    Ok(ServeArgs {
+        host: matches.get_one::<String>("host").cloned(),
+        port: matches.get_one::<u16>("port").copied(),
+        api_key: matches.get_one::<String>("api-key").cloned(),
+        allow_unauthenticated: tri_state(matches, "allow-unauthenticated")?,
+        max_batch: matches.get_one::<usize>("max-batch").copied(),
+        batch_wait_ms: matches.get_one::<u64>("batch-wait-ms").copied(),
+        max_body_bytes: matches.get_one::<usize>("max-body-bytes").copied(),
+        max_queue: matches.get_one::<usize>("max-queue").copied(),
+        request_timeout_secs: matches.get_one::<u64>("request-timeout-secs").copied(),
+        max_operations: matches.get_one::<usize>("max-operations").copied(),
+        cors_origins: matches.get_many::<String>("cors-origin").cloned().collect(),
+        allowed_hosts: matches
+            .get_many::<String>("allowed-host")
+            .cloned()
+            .collect(),
+    })
+}
+
+fn ask_from_matches(matches: &Matches) -> Result<AskArgs> {
+    Ok(AskArgs {
+        model: matches.get_one::<String>("model").cloned(),
+        state: matches
+            .get_one::<String>("state")
+            .cloned()
+            .context("--state is required")?,
+        questions: matches
+            .get_one::<PathBuf>("questions")
+            .cloned()
+            .context("--questions is required")?,
+    })
+}
+
+fn models_command_from(leaf: &str, matches: &Matches) -> Result<ModelsCommand> {
+    fn model(matches: &Matches) -> Result<String> {
+        matches
+            .get_positional("model")
+            .and_then(|value| value.to_str())
+            .map(str::to_owned)
+            .context("missing model argument")
+    }
+
+    Ok(match leaf {
+        "list" => ModelsCommand::List {
+            all: matches.get_flag("all"),
+        },
+        "show" => ModelsCommand::Show {
+            model: model(matches)?,
+        },
+        "pull" => ModelsCommand::Pull {
+            model: model(matches)?,
+        },
+        "add" => ModelsCommand::Add {
+            manifest: matches
+                .get_positional("manifest")
+                .map(PathBuf::from)
+                .context("missing manifest argument")?,
+            force: matches.get_flag("force"),
+        },
+        "remove" => ModelsCommand::Remove {
+            model: model(matches)?,
+            purge: matches.get_flag("purge"),
+        },
+        "export" => ModelsCommand::Export {
+            dir: matches.get_one::<PathBuf>("dir").cloned(),
+            force: matches.get_flag("force"),
+        },
+        "stored" => ModelsCommand::Stored,
+        "manifest" => ModelsCommand::Manifest {
+            model: model(matches)?,
+        },
+        "verify" => ModelsCommand::Verify {
+            model: model(matches)?,
+        },
+        other => anyhow::bail!("unknown models subcommand {other:?}"),
+    })
+}
+
+impl Cli {
+    /// Parse through the zora command tree. This keeps the test-facing shape
+    /// of the CLI stable and is also used by `doctor` to resolve `serve`
+    /// defaults from the environment and configuration file.
+    #[cfg_attr(all(not(test), not(feature = "serve")), allow(dead_code))]
+    fn try_parse_from<I, S>(args: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        let parsed = zora_cli()
+            .try_parse_from(args)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let Parsed::Run(invocation) = parsed else {
+            anyhow::bail!("expected a runnable command");
+        };
+        let matches = invocation.matches();
+        let global = global_from_matches(matches)?;
+        let path = invocation.path();
+        let command = match path.get(1).map(String::as_str) {
+            #[cfg(feature = "serve")]
+            Some("serve") => Command::Serve(serve_from_matches(matches)?),
+            Some("ask") => Command::Ask(ask_from_matches(matches)?),
+            Some("models") => {
+                let leaf = path
+                    .get(2)
+                    .map(String::as_str)
+                    .context("missing models subcommand")?;
+                Command::Models(ModelsArgs {
+                    command: models_command_from(leaf, matches)?,
+                })
+            }
+            Some("doctor") => Command::Doctor(DoctorArgs {}),
+            Some(other) => anyhow::bail!("unknown command {other:?}"),
+            None => anyhow::bail!("missing command"),
+        };
+        Ok(Cli { global, command })
+    }
+}
+
+fn main() -> zora::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -540,22 +1010,7 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let cli = Cli::parse();
-    let loaded = LoadedConfig::load(cli.global.config.as_deref())?;
-    let settings = Settings::load(&loaded, &cli.global)?;
-    match cli.command {
-        #[cfg(feature = "serve")]
-        Command::Serve(args) => {
-            // The registry/catalog and model store use blocking clients; build
-            // the engine before entering the Tokio runtime.
-            let engine = engine_from(&settings)?;
-            let runtime = tokio::runtime::Runtime::new().context("creating the Tokio runtime")?;
-            runtime.block_on(serve(args, &loaded, engine))
-        }
-        Command::Ask(args) => ask(args, &settings),
-        Command::Models(args) => models(args, &settings),
-        Command::Doctor(args) => doctor(args, &loaded, &settings),
-    }
+    zora_cli().run()
 }
 
 fn load_remote_catalog(
@@ -1521,6 +1976,110 @@ mod tests {
         assert_eq!(cli.global.tf32, Some(false));
         assert_eq!(cli.global.offline, Some(true));
         assert_eq!(cli.global.registry_store, Some(false));
+    }
+
+    #[test]
+    fn tri_state_flags_parse_boolish_values() {
+        assert_eq!(parse_boolish("true"), Some(true));
+        assert_eq!(parse_boolish("YES"), Some(true));
+        assert_eq!(parse_boolish(" on "), Some(true));
+        assert_eq!(parse_boolish("1"), Some(true));
+        assert_eq!(parse_boolish("false"), Some(false));
+        assert_eq!(parse_boolish("No"), Some(false));
+        assert_eq!(parse_boolish("off"), Some(false));
+        assert_eq!(parse_boolish("0"), Some(false));
+        assert_eq!(parse_boolish("maybe"), None);
+        assert_eq!(parse_boolish(""), None);
+    }
+
+    #[test]
+    fn parses_global_flags_before_subcommands_and_models_flags() {
+        let cli = Cli::try_parse_from([
+            "olaya",
+            "--registry-dir",
+            "./catalog",
+            "models",
+            "list",
+            "--all",
+        ])
+        .expect("cli parses");
+        assert_eq!(cli.global.registry_dir, Some(PathBuf::from("./catalog")));
+        match cli.command {
+            Command::Models(ModelsArgs {
+                command: ModelsCommand::List { all },
+            }) => assert!(all),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_global_config_and_ask_flags() {
+        let cli = Cli::try_parse_from([
+            "olaya",
+            "--config",
+            "./olaya.toml",
+            "ask",
+            "--model",
+            "laya",
+            "--state",
+            "hello",
+            "--questions",
+            "questions.json",
+        ])
+        .expect("cli parses");
+        assert_eq!(cli.global.config, Some(PathBuf::from("./olaya.toml")));
+        match cli.command {
+            Command::Ask(args) => {
+                assert_eq!(args.model.as_deref(), Some("laya"));
+                assert_eq!(args.state, "hello");
+                assert_eq!(args.questions, PathBuf::from("questions.json"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_models_positionals_and_boolean_flags() {
+        let cli = Cli::try_parse_from(["olaya", "models", "remove", "laya", "--purge"])
+            .expect("cli parses");
+        match cli.command {
+            Command::Models(ModelsArgs {
+                command: ModelsCommand::Remove { model, purge },
+            }) => {
+                assert_eq!(model, "laya");
+                assert!(purge);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn parses_serve_flags_with_delimited_values() {
+        let cli = Cli::try_parse_from([
+            "olaya",
+            "serve",
+            "--port",
+            "9000",
+            "--allow-unauthenticated=false",
+            "--cors-origin",
+            "https://a.example,https://b.example",
+            "--allowed-host",
+            "olaya.internal",
+        ])
+        .expect("cli parses");
+        match cli.command {
+            Command::Serve(args) => {
+                assert_eq!(args.port, Some(9000));
+                assert_eq!(args.allow_unauthenticated, Some(false));
+                assert_eq!(
+                    args.cors_origins,
+                    ["https://a.example", "https://b.example"]
+                );
+                assert_eq!(args.allowed_hosts, ["olaya.internal"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]
