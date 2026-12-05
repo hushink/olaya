@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/hushink/olaya/compare/olaya-candle-v0.2.3...olaya-candle-v0.2.4) - 2026-12-05
+
+### Other
+
+- release v0.2.4
+
 ## [0.2.0](https://github.com/hushink/olaya/compare/olaya-candle-v0.1.8...olaya-candle-v0.2.0) - 2026-11-24
 
 ### Fixed
